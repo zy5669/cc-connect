@@ -1291,7 +1291,7 @@ app_secret = "your-feishu-app-secret"
 # clean_reply = false          # Strip thinking/tool progress lines from replies / 过滤思考和工具进度行
 # quote_reply = "normal"       # normal: quote regular replies, off: never quote, all: quote thinking/tools too / normal: 普通回复引用，off: 关闭，all: 思考和工具消息也引用
 # recall_notify = false        # Send a bot message after successful recall / 撤回成功后发送机器人提示
-# group_reply_all = true       # false requires an @mention or a reply to the bot / false 时仅响应 @机器人或引用机器人消息
+# group_reply_all = false      # Set true to also respond to unmentioned group messages / 设为 true 时群聊无需 @ 也响应
 # max_attachment_bytes = 2147483648 # Per-file WPS limit, default 2 GiB, max 5 GiB / 单文件限制，默认 2 GiB，最大 5 GiB
 # base_url = "https://openapi.wps.cn"  # Optional API base URL override / 可选 API 基础地址覆盖
 

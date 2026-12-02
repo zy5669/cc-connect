@@ -155,11 +155,14 @@ func TestGroupMentionAndQuotedReply(t *testing.T) {
 	defer server.Close()
 
 	var received []core.Message
-	p := &Platform{
-		appID: "bot", appSecret: "secret", baseURL: server.URL, httpClient: server.Client(),
-		requireGroupMention: true, token: "token", tokenExpire: time.Now().Add(time.Hour),
-		handler: func(_ core.Platform, msg *core.Message) { received = append(received, *msg) },
+	platform, err := New(map[string]any{"app_id": "bot", "app_secret": "secret", "base_url": server.URL, "allow_from": "allowed-user"})
+	if err != nil {
+		t.Fatal(err)
 	}
+	p := platform.(*Platform)
+	p.token = "token"
+	p.tokenExpire = time.Now().Add(time.Hour)
+	p.handler = func(_ core.Platform, msg *core.Message) { received = append(received, *msg) }
 	input := wpsMessageData{
 		Chat:   wpsChatInfo{ID: "chat", Type: "group"},
 		Sender: wpsSenderInfo{ID: "allowed-user", Type: "user"},
@@ -190,10 +193,38 @@ func TestGroupMentionAndQuotedReply(t *testing.T) {
 	if len(received) != 2 || received[1].Content != "check this" {
 		t.Fatalf("group mention was not recognized and removed: %+v", received)
 	}
+	input.Chat.Type = "p2p"
+	input.Message.Mentions = nil
+	input.Message.Content = json.RawMessage(`{"text":{"content":"private message"}}`)
+	p.processChatMessage(input)
+	if len(received) != 3 || received[2].Content != "private message" {
+		t.Fatalf("private message did not reach the handler: %+v", received)
+	}
 	server.Close()
 	want := "GET /v7/chats/chat/messages/user-message GET /v7/chats/chat/messages/bot-message POST /v7/chats/chat/messages/follow-up/reply"
 	if got := strings.Join(requests, " "); got != want {
 		t.Errorf("requests = %q, want %q", got, want)
+	}
+}
+
+func TestGroupReplyAllExplicitlyAllowsUnmentionedMessages(t *testing.T) {
+	platform, err := New(map[string]any{"app_id": "bot", "app_secret": "secret", "allow_from": "user", "group_reply_all": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := platform.(*Platform)
+	received := ""
+	p.handler = func(_ core.Platform, msg *core.Message) { received = msg.Content }
+	p.processChatMessage(wpsMessageData{
+		Chat:   wpsChatInfo{ID: "chat", Type: "group"},
+		Sender: wpsSenderInfo{ID: "user", Type: "user"},
+		Message: wpsMessageInfo{
+			ID: "message", Type: "text",
+			Content: json.RawMessage(`{"text":{"content":"hello group"}}`),
+		},
+	})
+	if received != "hello group" {
+		t.Fatalf("received %q, want the unmentioned group message", received)
 	}
 }
 

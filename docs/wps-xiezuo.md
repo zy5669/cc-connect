@@ -61,7 +61,7 @@ allow_from = "*"        # optional; set to WPS user IDs in production
 clean_reply = false     # optional; strip thinking/tool progress lines
 quote_reply = "normal"  # normal, off, or all
 recall_notify = false   # send a separate message after successful recall
-group_reply_all = true  # optional; false requires an @mention or a reply to the bot
+group_reply_all = false # optional; true also answers unmentioned group messages
 max_attachment_bytes = 2147483648 # optional; default 2 GiB, maximum 5 GiB
 ```
 
@@ -75,7 +75,7 @@ max_attachment_bytes = 2147483648 # optional; default 2 GiB, maximum 5 GiB
 | `clean_reply` | no | `false` | Removes common thinking/tool progress lines from replies before sending |
 | `quote_reply` | no | `"normal"` | `normal` quotes regular text replies and sends thinking and tool progress as standalone messages. `off` sends all text as standalone messages. `all` also quotes thinking and tool progress. |
 | `recall_notify` | no | `false` | Set to `true` to send a separate bot message after a successful recall. Errors still receive a reply. |
-| `group_reply_all` | no | `true` | Set to `false` to answer group messages that @mention this bot or quote one of its messages |
+| `group_reply_all` | no | `false` | By default, group messages must @mention this bot or quote one of its messages to trigger an agent reply. Set to `true` to also answer other group messages from allowed users. |
 | `base_url` | no | `https://openapi.wps.cn` | Override WPS REST API base URL for private or test environments |
 | `max_attachment_bytes` | no | `2147483648` (2 GiB) | Per-attachment limit used by the WPS adapter. Must be greater than zero and no more than `5368709120` (5 GiB). |
 

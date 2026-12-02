@@ -349,7 +349,7 @@ func New(opts map[string]any) (core.Platform, error) {
 			return nil, fmt.Errorf("wps-xiezuo: recall_notify must be a boolean")
 		}
 	}
-	groupReplyAll := true
+	groupReplyAll := false
 	if value, configured := opts["group_reply_all"]; configured {
 		var ok bool
 		groupReplyAll, ok = value.(bool)
