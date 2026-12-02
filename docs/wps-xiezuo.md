@@ -29,7 +29,7 @@ In the WPS Open Platform console:
 3. Enable event WebSocket delivery.
 4. Subscribe to message events:
    - `kso.app_chat.message`
-   - `kso.app_chat.message.recall` if recall notifications are needed
+   - Recall events (`kso.app_chat.message` with operation `recall`) to stop or remove a user request when its message is withdrawn
 5. Grant the permissions needed to send app chat messages and reactions.
 6. Grant `kso.chat_message.readwrite` so cc-connect can download images and local files attached to chat messages.
 7. Grant `kso.file.read` (or `kso.file.readwrite`) so cc-connect can resolve shared cloud-document links and extract their content.
@@ -59,6 +59,9 @@ app_id = "your-wps-xiezuo-app-id"
 app_secret = "your-wps-xiezuo-app-secret"
 allow_from = "*"        # optional; set to WPS user IDs in production
 clean_reply = false     # optional; strip thinking/tool progress lines
+quote_reply = "normal"  # normal, off, or all
+recall_notify = false   # send a separate message after successful recall
+group_reply_all = true  # optional; false requires an @mention or a reply to the bot
 max_attachment_bytes = 2147483648 # optional; default 2 GiB, maximum 5 GiB
 ```
 
@@ -70,6 +73,9 @@ max_attachment_bytes = 2147483648 # optional; default 2 GiB, maximum 5 GiB
 | `app_secret` | yes | - | WPS Open Platform application secret |
 | `allow_from` | no | all users | Comma-separated WPS user IDs allowed to use the bot; set this in production |
 | `clean_reply` | no | `false` | Removes common thinking/tool progress lines from replies before sending |
+| `quote_reply` | no | `"normal"` | `normal` quotes regular text replies and sends thinking and tool progress as standalone messages. `off` sends all text as standalone messages. `all` also quotes thinking and tool progress. |
+| `recall_notify` | no | `false` | Set to `true` to send a separate bot message after a successful recall. Errors still receive a reply. |
+| `group_reply_all` | no | `true` | Set to `false` to answer group messages that @mention this bot or quote one of its messages |
 | `base_url` | no | `https://openapi.wps.cn` | Override WPS REST API base URL for private or test environments |
 | `max_attachment_bytes` | no | `2147483648` (2 GiB) | Per-attachment limit used by the WPS adapter. Must be greater than zero and no more than `5368709120` (5 GiB). |
 
@@ -93,11 +99,27 @@ level=INFO msg="platform started" project=my-project platform=wps-xiezuo
 
 Send a message to the WPS app chat. cc-connect should receive the encrypted event, ACK it, forward the text to the configured agent, and send the reply back through the WPS message API.
 
+When you quote another message, cc-connect includes its text in the context sent to the agent if the app can read the original. The `quote_reply` setting controls whether the bot's outgoing text quotes your request. If WPS reports that the request is unavailable, the bot sends a standalone message to the chat.
+
 ### Incoming files and images
 
-Images and local files sent in WPS chats are downloaded through the WPS message-resource API and forwarded to the configured agent as attachments. Images embedded in rich-text messages are handled the same way. A single attachment is limited to 50 MiB to avoid unbounded memory use.
+Images and local files sent in WPS chats are downloaded through the WPS message-resource API and forwarded to the configured agent as attachments. This includes images embedded in rich-text messages. The adapter applies `max_attachment_bytes` per attachment.
 
 WPS cloud-document messages are different from local attachments. With `kso.file.read` (or `kso.file.readwrite`) application permission, cc-connect resolves the `link_id` and attempts to extract Markdown正文 using the Drive content API. The document title, link, and extracted content are forwarded to the agent under an explicit marker stating that the content was read with application authorization; the agent should use that body directly instead of trying to open the login-protected web link. If the application cannot access a document, cc-connect falls back to forwarding only the title and `link_url`.
+
+### Sending files and images back to WPS
+
+From an active WPS chat turn, use `cc-connect send --image /absolute/path/to/image.png` or `cc-connect send --file /absolute/path/to/report.pdf`. The bot uploads the attachment and sends it to the current chat. Both `max_attachment_size_mb` (50 MiB by default for the CLI) and the adapter's `max_attachment_bytes` limit apply.
+
+### Audio and video
+
+Incoming voice messages can be transcribed when speech recognition is configured. Incoming videos are forwarded to the agent as file attachments. From an active turn, `cc-connect send --audio /absolute/path/to/voice.wav` and `cc-connect send --video /absolute/path/to/clip.mp4` send native WPS media messages. Other audio and video formats are sent as file attachments.
+
+### Recalling bot messages
+
+Use Reply on a message sent by the bot, then send `/recall` or “撤回这条消息”. The WPS adapter reads the request's message details when the WebSocket event omits the quote ID.
+
+The bot recalls the exact quoted message using its application credentials and the `kso.chat_message.readwrite` permission. This works for text, images, and files the bot sent. The sender of the recall request must be allowed by `allow_from`, and the bot must still be in the chat. WPS displays its system notice after the recall. Set `recall_notify = true` to receive an additional confirmation from the bot. [WPS recall API](https://365.kdocs.cn/3rd/open/documents/app-integration-dev/wps365/server/message/message_managment/recall-chat-message)
 
 ## Security Notes
 

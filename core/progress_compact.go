@@ -258,6 +258,13 @@ func progressStyleForPlatform(p Platform) string {
 	return ps
 }
 
+func progressReplyContext(p Platform, replyCtx any) any {
+	if provider, ok := p.(ProgressReplyContextProvider); ok {
+		return provider.ProgressReplyContext(replyCtx)
+	}
+	return replyCtx
+}
+
 type progressStyleHintProvider interface {
 	progressStyleHint() string
 }

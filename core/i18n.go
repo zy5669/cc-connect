@@ -536,6 +536,9 @@ const (
 	MsgSessionAutoResetIdle           MsgKey = "session_auto_reset_idle"
 	MsgSessionClosingGraceful         MsgKey = "session_closing_graceful"
 
+	MsgBotRecallUsage           MsgKey = "bot_recall_usage"
+	MsgBotRecallFailed          MsgKey = "bot_recall_failed"
+	MsgBotRecallSuccess         MsgKey = "bot_recall_success"
 	MsgDeleteUsage              MsgKey = "delete_usage"
 	MsgDeleteSuccess            MsgKey = "delete_success"
 	MsgDeleteActiveDenied       MsgKey = "delete_active_denied"
@@ -3360,6 +3363,27 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "⏳ 正在結束上一個會話（通常幾秒鐘，最多2分鐘）。新會話將自動啟動。",
 		LangJapanese:           "⏳ 前のセッションを終了中です（通常は数秒、最大2分）。新しいセッションは自動的に開始されます。",
 		LangSpanish:            "⏳ Cerrando la sesión anterior (normalmente unos segundos, hasta 2 minutos). La nueva sesión se iniciará automáticamente.",
+	},
+	MsgBotRecallUsage: {
+		LangEnglish:            "Quote a message sent by this bot and reply “recall this message”.",
+		LangChinese:            "请引用机器人发出的消息，并回复「撤回这条消息」。",
+		LangTraditionalChinese: "請引用機器人發出的訊息，並回覆「收回這則訊息」。",
+		LangJapanese:           "ボットが送信したメッセージを引用して「このメッセージを取り消して」と返信してください。",
+		LangSpanish:            "Cita un mensaje enviado por el bot y responde «retira este mensaje».",
+	},
+	MsgBotRecallFailed: {
+		LangEnglish:            "Could not recall the quoted message. Check that this bot sent it and has recall permission.",
+		LangChinese:            "撤回失败。请确认这条消息由当前机器人发出，且机器人有撤回权限。",
+		LangTraditionalChinese: "收回失敗。請確認這則訊息由目前的機器人發出，且機器人有收回權限。",
+		LangJapanese:           "メッセージを取り消せませんでした。このボットが送信したメッセージか、取り消し権限があるかを確認してください。",
+		LangSpanish:            "No se pudo retirar el mensaje citado. Comprueba que lo envió este bot y que tiene permiso para retirarlo.",
+	},
+	MsgBotRecallSuccess: {
+		LangEnglish:            "Quoted message recalled.",
+		LangChinese:            "已撤回引用的消息。",
+		LangTraditionalChinese: "已收回引用的訊息。",
+		LangJapanese:           "引用したメッセージを取り消しました。",
+		LangSpanish:            "Se retiró el mensaje citado.",
 	},
 	MsgDeleteUsage: {
 		LangEnglish:            "Usage: `/delete <number>` or `/delete 1,2,3` or `/delete 3-7` or `/delete 1,3-5,8`.\nUse `/list` to see session numbers.",

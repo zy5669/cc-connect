@@ -6311,7 +6311,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				thinkingMsg := fmt.Sprintf(e.i18n.T(MsgThinking), preview)
 				if !cp.AppendEvent(ProgressEntryThinking, preview, "", thinkingMsg) {
 					if progressStyleForTarget(p, replyCtx) == progressStyleLegacy {
-						sendWorkspace(p, replyCtx, thinkingMsg)
+						sendWorkspace(p, progressReplyContext(p, replyCtx), thinkingMsg)
 					}
 				}
 			}
@@ -6452,8 +6452,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					// fails, do not turn every subsequent tool event into a new
 					// chat message; the final answer remains authoritative.
 					if progressStyleForTarget(p, replyCtx) == progressStyleLegacy {
+						progressCtx := progressReplyContext(p, replyCtx)
 						for _, chunk := range SplitMessageCodeFenceAware(toolMsg, maxPlatformMessageLen) {
-							sendWorkspace(p, replyCtx, chunk)
+							sendWorkspace(p, progressCtx, chunk)
 						}
 					}
 				}
@@ -6500,7 +6501,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					}
 					if !cp.AppendStructured(entry, resultMsg) {
 						if progressStyleForTarget(p, replyCtx) == progressStyleLegacy && !SuppressStandaloneToolResultEvent(p) {
-							e.sendRaw(p, replyCtx, resultMsg)
+							e.sendRaw(p, progressReplyContext(p, replyCtx), resultMsg)
 						}
 					}
 				}

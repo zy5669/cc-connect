@@ -292,6 +292,12 @@ type ProgressStyleProvider interface {
 	ProgressStyle() string
 }
 
+// ProgressReplyContextProvider lets a platform choose the reply context for
+// standalone thinking and tool messages.
+type ProgressReplyContextProvider interface {
+	ProgressReplyContext(replyCtx any) any
+}
+
 // ProgressCardPayloadSupport is an optional interface for platforms that can
 // parse and render structured progress-card payloads.
 type ProgressCardPayloadSupport interface {

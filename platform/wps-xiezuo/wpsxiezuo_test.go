@@ -1190,16 +1190,22 @@ func TestHandleEvent_FullChain_Recall(t *testing.T) {
 		"operator":   map[string]string{"id": "u_recall", "type": "user"},
 	}
 
-	event := encryptEventForTest(appID, appSecret, "kso.app_chat.message.recall", "create", payload)
-	p.handleEvent(event)
-
-	select {
-	case msg := <-ch:
-		if !msg.Recalled {
-			t.Fatal("expected Recalled=true")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out")
+	for _, eventName := range []struct{ topic, operation string }{
+		{topic: "kso.app_chat.message", operation: "recall"},
+		{topic: "kso.app_chat.message.recall", operation: "create"},
+	} {
+		t.Run(eventName.topic+"/"+eventName.operation, func(t *testing.T) {
+			event := encryptEventForTest(appID, appSecret, eventName.topic, eventName.operation, payload)
+			p.handleEvent(event)
+			select {
+			case msg := <-ch:
+				if !msg.Recalled || msg.MessageID != "msg_recall_chain" {
+					t.Fatalf("unexpected recall message: %+v", msg)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("timed out")
+			}
+		})
 	}
 }
 

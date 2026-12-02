@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -51,24 +53,29 @@ const (
 
 // Platform implements core.Platform for WPS Xiezuo (WPS 协作).
 type Platform struct {
-	appID              string
-	appSecret          string
-	baseURL            string
-	cleanReply         bool
-	allowFrom          string
-	handler            core.MessageHandler
-	cancel             context.CancelFunc
-	conn               *websocket.Conn
-	mu                 sync.Mutex // protects conn access
-	writeCh            chan any   // serializes all WebSocket writes (ACK, reactions, etc.)
-	dedup              core.MessageDedup
-	token              string
-	tokenExpire        time.Time
-	tokenMu            sync.Mutex
-	httpClient         *http.Client
-	maxAttachmentBytes int64
-	stopOnce           sync.Once
-	stopped            bool
+	localizer atomic.Pointer[core.Localizer]
+
+	appID               string
+	appSecret           string
+	baseURL             string
+	cleanReply          bool
+	quoteReply          quoteReplyMode
+	recallNotify        bool
+	allowFrom           string
+	requireGroupMention bool
+	handler             core.MessageHandler
+	cancel              context.CancelFunc
+	conn                *websocket.Conn
+	mu                  sync.Mutex // protects conn access
+	writeCh             chan any   // serializes all WebSocket writes (ACK, reactions, etc.)
+	dedup               core.MessageDedup
+	token               string
+	tokenExpire         time.Time
+	tokenMu             sync.Mutex
+	httpClient          *http.Client
+	maxAttachmentBytes  int64
+	stopOnce            sync.Once
+	stopped             bool
 }
 
 // replyContext holds the context needed to reply to a specific message.
@@ -117,6 +124,8 @@ type wpsMessageData struct {
 	Message   wpsMessageInfo `json:"message"`
 	SendTime  int64          `json:"send_time"`
 	Sender    wpsSenderInfo  `json:"sender"`
+
+	quoted *wpsQuotedMessage
 }
 
 type wpsChatInfo struct {
@@ -125,20 +134,26 @@ type wpsChatInfo struct {
 }
 
 type wpsMessageInfo struct {
+	QuoteMsgID string       `json:"quote_msg_id"`
+	Mentions   []wpsMention `json:"mentions"`
+
 	Content json.RawMessage `json:"content"`
 	ID      string          `json:"id"`
 	Type    string          `json:"type"`
 }
 
 type wpsSenderInfo struct {
-	ID   string `json:"id"`
-	Type string `json:"type"`
+	ID    string `json:"id"`
+	Type  string `json:"type"`
+	AppID string `json:"app_id"`
 }
 
 type wpsMessageContent struct {
 	Image    *wpsImageContent    `json:"image"`
 	File     *wpsFileContent     `json:"file"`
 	RichText *wpsRichTextContent `json:"rich_text"`
+	Audio    *wpsMediaContent    `json:"audio"`
+	Video    *wpsMediaContent    `json:"video"`
 }
 
 type wpsImageContent struct {
@@ -224,6 +239,8 @@ type messageContent struct {
 	Text  *textContent     `json:"text,omitempty"`
 	Image *wpsImageContent `json:"image,omitempty"`
 	File  *wpsFileContent  `json:"file,omitempty"`
+	Audio *wpsMediaContent `json:"audio,omitempty"`
+	Video *wpsMediaContent `json:"video,omitempty"`
 }
 
 type textContent struct {
@@ -320,6 +337,26 @@ func New(opts map[string]any) (core.Platform, error) {
 
 	cleanReply, _ := opts["clean_reply"].(bool)
 	allowFrom, _ := opts["allow_from"].(string)
+	quoteReply, err := parseQuoteReplyMode(opts["quote_reply"])
+	if err != nil {
+		return nil, err
+	}
+	recallNotify := false
+	if value, configured := opts["recall_notify"]; configured {
+		var ok bool
+		recallNotify, ok = value.(bool)
+		if !ok {
+			return nil, fmt.Errorf("wps-xiezuo: recall_notify must be a boolean")
+		}
+	}
+	groupReplyAll := true
+	if value, configured := opts["group_reply_all"]; configured {
+		var ok bool
+		groupReplyAll, ok = value.(bool)
+		if !ok {
+			return nil, fmt.Errorf("wps-xiezuo: group_reply_all must be a boolean")
+		}
+	}
 	maxAttachmentBytes, err := parseWPSAttachmentLimit(opts["max_attachment_bytes"])
 	if err != nil {
 		return nil, fmt.Errorf("wps-xiezuo: max_attachment_bytes: %w", err)
@@ -328,13 +365,16 @@ func New(opts map[string]any) (core.Platform, error) {
 	core.CheckAllowFrom("wps-xiezuo", allowFrom)
 
 	return &Platform{
-		appID:              appID,
-		appSecret:          appSecret,
-		baseURL:            baseURL,
-		cleanReply:         cleanReply,
-		allowFrom:          allowFrom,
-		httpClient:         &http.Client{Timeout: resourceDownloadTimeout},
-		maxAttachmentBytes: maxAttachmentBytes,
+		appID:               appID,
+		appSecret:           appSecret,
+		baseURL:             baseURL,
+		cleanReply:          cleanReply,
+		quoteReply:          quoteReply,
+		recallNotify:        recallNotify,
+		allowFrom:           allowFrom,
+		requireGroupMention: !groupReplyAll,
+		httpClient:          &http.Client{Timeout: resourceDownloadTimeout},
+		maxAttachmentBytes:  maxAttachmentBytes,
 	}, nil
 }
 
@@ -656,7 +696,8 @@ func (p *Platform) handleEvent(event wpsEventFrame) {
 	case event.Topic == "kso.app_chat.message" && event.Operation == "create":
 		p.sendAck(event.Nonce, nil)
 		p.handleChatMessage(plain)
-	case event.Topic == "kso.app_chat.message.recall":
+	case (event.Topic == "kso.app_chat.message" && event.Operation == "recall") ||
+		event.Topic == "kso.app_chat.message.recall":
 		p.sendAck(event.Nonce, nil)
 		p.handleChatMessageRecall(plain)
 	default:
@@ -789,12 +830,38 @@ func (p *Platform) handleChatMessage(plain []byte) {
 		return
 	}
 
-	if strings.EqualFold(msgData.Message.Type, "image") || strings.EqualFold(msgData.Message.Type, "file") {
-		go p.handleMediaMessage(msgData)
+	if p.isBotIdentity(msgData.Sender) {
 		return
 	}
-	if strings.EqualFold(msgData.Message.Type, "rich_text") {
-		go p.handleRichTextMessage(msgData)
+	go p.processChatMessage(msgData)
+}
+
+func (p *Platform) processChatMessage(msgData wpsMessageData) {
+	if p.requireGroupMention && strings.EqualFold(msgData.Chat.Type, "group") && !p.mentionsBot(msgData.Message.Mentions) {
+		if msgData.Message.QuoteMsgID == "" {
+			// WPS may omit the quote from the event. Resolve it only for a recall
+			// request, so ordinary unmentioned group messages stay inexpensive.
+			if strings.EqualFold(msgData.Sender.Type, "user") && strings.EqualFold(msgData.Message.Type, "text") &&
+				isRecallRequest(extractText(msgData.Message.Content)) {
+				p.handleRecallRequest(msgData)
+			}
+			return
+		}
+		msgData.quoted = p.lookupQuotedMessage(msgData)
+		if msgData.quoted == nil || !p.isBotIdentity(msgData.quoted.Sender) {
+			return
+		}
+	}
+
+	switch strings.ToLower(msgData.Message.Type) {
+	case "image", "file":
+		p.handleMediaMessage(msgData)
+		return
+	case "rich_text":
+		p.handleRichTextMessage(msgData)
+		return
+	case "audio", "video":
+		p.handleAVMessage(msgData)
 		return
 	}
 
@@ -803,7 +870,7 @@ func (p *Platform) handleChatMessage(plain []byte) {
 		slog.Debug("wps-xiezuo: no supported content in message", "msg_id", msgData.Message.ID, "type", msgData.Message.Type)
 		return
 	}
-	go p.dispatchChatMessage(msgData, text, nil, nil)
+	p.dispatchChatMessage(msgData, text, nil, nil, nil)
 }
 
 func (p *Platform) handleMediaMessage(msgData wpsMessageData) {
@@ -885,7 +952,7 @@ func (p *Platform) handleMediaMessage(msgData wpsMessageData) {
 		}
 	}
 
-	p.dispatchChatMessage(msgData, text, images, files)
+	p.dispatchChatMessage(msgData, text, images, files, nil)
 }
 
 func (p *Platform) handleRichTextMessage(msgData wpsMessageData) {
@@ -928,10 +995,15 @@ func (p *Platform) handleRichTextMessage(msgData wpsMessageData) {
 		slog.Debug("wps-xiezuo: rich text contains no supported content", "msg_id", msgData.Message.ID)
 		return
 	}
-	p.dispatchChatMessage(msgData, text, images, nil)
+	p.dispatchChatMessage(msgData, text, images, nil, nil)
 }
 
-func (p *Platform) dispatchChatMessage(msgData wpsMessageData, text string, images []core.ImageAttachment, files []core.FileAttachment) {
+func (p *Platform) dispatchChatMessage(msgData wpsMessageData, text string, images []core.ImageAttachment, files []core.FileAttachment, audio *core.AudioAttachment) {
+	text = p.removeBotMentions(text, msgData.Message.Mentions)
+	if audio == nil && len(images) == 0 && len(files) == 0 && strings.EqualFold(msgData.Sender.Type, "user") && isRecallRequest(text) {
+		p.handleRecallRequest(msgData)
+		return
+	}
 	if p.handler == nil {
 		slog.Warn("wps-xiezuo: message handler is not configured", "msg_id", msgData.Message.ID)
 		return
@@ -953,32 +1025,34 @@ func (p *Platform) dispatchChatMessage(msgData wpsMessageData, text string, imag
 	}
 
 	p.handler(p, &core.Message{
-		SessionKey: sessionKey,
-		Platform:   "wps-xiezuo",
-		MessageID:  msgData.Message.ID,
-		UserID:     msgData.Sender.ID,
-		UserName:   msgData.Sender.ID, // WPS doesn't include name in event data
-		Content:    text,
-		Images:     images,
-		Files:      files,
-		ChannelKey: msgData.Chat.ID, // needed for per-group session isolation (#1217)
-		ReplyCtx:   rctx,
+		SessionKey:   sessionKey,
+		Platform:     "wps-xiezuo",
+		MessageID:    msgData.Message.ID,
+		UserID:       msgData.Sender.ID,
+		UserName:     msgData.Sender.ID, // WPS doesn't include name in event data
+		Content:      text,
+		ExtraContent: p.quotedContext(msgData),
+		Images:       images,
+		Files:        files,
+		Audio:        audio,
+		ChannelKey:   msgData.Chat.ID, // needed for per-group session isolation (#1217)
+		ReplyCtx:     rctx,
 	})
 }
 
 func (p *Platform) handleChatMessageRecall(plain []byte) {
 	// Recall event has a flat structure: {"chat_id":"...","id":"...","operator":{...}}
 	var recallData struct {
-		ChatID    string `json:"chat_id"`
-		ID        string `json:"id"`
-		CompanyID string `json:"company_id"`
-		Operator  struct {
-			ID   string `json:"id"`
-			Type string `json:"type"`
-		} `json:"operator"`
+		ChatID    string        `json:"chat_id"`
+		ID        string        `json:"id"`
+		CompanyID string        `json:"company_id"`
+		Operator  wpsSenderInfo `json:"operator"`
 	}
 	if err := json.Unmarshal(plain, &recallData); err != nil {
 		slog.Warn("wps-xiezuo: parse recall data failed", "error", err)
+		return
+	}
+	if p.handler == nil || p.isBotIdentity(recallData.Operator) {
 		return
 	}
 
@@ -1247,7 +1321,7 @@ func (p *Platform) readCloudDocument(ctx context.Context, linkID string) (string
 	}
 
 	metaURI := fmt.Sprintf("/v7/links/%s/meta", url.PathEscape(linkID))
-	meta, err := p.doSignedJSON(requestCtx, http.MethodGet, metaURI, token, maxResourceAPIResponse)
+	meta, err := p.doSignedJSON(requestCtx, http.MethodGet, metaURI, token, "", maxResourceAPIResponse)
 	if err != nil {
 		return "", fmt.Errorf("resolve cloud document link: %w", err)
 	}
@@ -1265,7 +1339,7 @@ func (p *Platform) readCloudDocument(ctx context.Context, linkID string) (string
 	query := url.Values{"format": {"markdown"}}
 	contentURI := fmt.Sprintf("/v7/drives/%s/files/%s/content?%s",
 		url.PathEscape(metaResponse.Data.DriveID), url.PathEscape(metaResponse.Data.FileID), query.Encode())
-	contentBody, err := p.doSignedJSON(requestCtx, http.MethodGet, contentURI, token, maxCloudDocumentResponse)
+	contentBody, err := p.doSignedJSON(requestCtx, http.MethodGet, contentURI, token, "", maxCloudDocumentResponse)
 	if err != nil {
 		return "", fmt.Errorf("read cloud document content: %w", err)
 	}
@@ -1289,15 +1363,18 @@ func (p *Platform) readCloudDocument(ctx context.Context, linkID string) (string
 	return content, nil
 }
 
-func (p *Platform) doSignedJSON(ctx context.Context, method, requestURI, token string, maxBytes int64) ([]byte, error) {
+func (p *Platform) doSignedJSON(ctx context.Context, method, requestURI, token, contentType string, maxBytes int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, p.baseURL+requestURI, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
 	}
-	for key, values := range p.signKSO1Header(method, requestURI, "", nil) {
+	for key, values := range p.signKSO1Header(method, req.URL.RequestURI(), contentType, nil) {
 		for _, value := range values {
 			req.Header.Add(key, value)
 		}
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := p.client().Do(req)
@@ -1570,7 +1647,7 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 	return p.sendWPSMessage(ctx, rctx, content)
 }
 
-// Send sends a proactive message to the WPS chat via REST API.
+// Send replies to an active message or creates a message for a proactive chat.
 func (p *Platform) Send(ctx context.Context, rctx any, content string) error {
 	return p.sendWPSMessage(ctx, rctx, content)
 }
@@ -1619,6 +1696,20 @@ func (p *Platform) sendWPSMessage(ctx context.Context, rctx any, content string)
 				Type:    "markdown",
 			},
 		},
+	}
+	if rc.MessageID != "" && p.quoteReply != quoteReplyOff {
+		requestURI, err := wpsMessagePath(rc.ChatID, rc.MessageID)
+		if err != nil {
+			return err
+		}
+		err = p.postWPSMessage(ctx, requestURI+"/reply", struct {
+			Type    string         `json:"type"`
+			Content messageContent `json:"content"`
+		}{Type: reqBody.Type, Content: reqBody.Content})
+		if !errors.Is(err, errMessageUnavailable) {
+			return err
+		}
+		slog.Debug("wps-xiezuo: reply target unavailable, sending a new message", "msg_id", rc.MessageID)
 	}
 	if err := p.createWPSMessage(ctx, reqBody); err != nil {
 		return err
@@ -1830,6 +1921,10 @@ func normalizeWPSImageMIME(declared, fileName string, data []byte) (string, erro
 }
 
 func (p *Platform) createWPSMessage(ctx context.Context, reqBody sendMessageRequest) error {
+	return p.postWPSMessage(ctx, "/v7/messages/create", reqBody)
+}
+
+func (p *Platform) postWPSMessage(ctx context.Context, requestURI string, reqBody any) error {
 	token, err := p.getToken(ctx)
 	if err != nil {
 		return fmt.Errorf("wps-xiezuo: get token: %w", err)
@@ -1840,14 +1935,13 @@ func (p *Platform) createWPSMessage(ctx context.Context, reqBody sendMessageRequ
 		return fmt.Errorf("wps-xiezuo: marshal request: %w", err)
 	}
 
-	const requestURI = "/v7/messages/create"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+requestURI, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("wps-xiezuo: create request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	for key, values := range p.signKSO1Header(http.MethodPost, requestURI, "application/json", body) {
+	for key, values := range p.signKSO1Header(http.MethodPost, req.URL.RequestURI(), "application/json", body) {
 		for _, value := range values {
 			req.Header.Add(key, value)
 		}
@@ -1861,6 +1955,10 @@ func (p *Platform) createWPSMessage(ctx context.Context, reqBody sendMessageRequ
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxResourceAPIResponse))
+		if resp.StatusCode == http.StatusNotFound || (resp.StatusCode == http.StatusBadRequest &&
+			errors.Is(checkWPSAPIResponse(respBody), errMessageUnavailable)) {
+			return errMessageUnavailable
+		}
 		return core.HTTPError("wps-xiezuo: send", resp.StatusCode, respBody, token)
 	}
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResourceAPIResponse+1))
@@ -1899,6 +1997,9 @@ func checkWPSAPIResponse(body []byte) error {
 		}
 	}
 	if code != 0 {
+		if code == 400000103 {
+			return errMessageUnavailable
+		}
 		return fmt.Errorf("code=%d msg=%s", code, result.Msg)
 	}
 	return nil
